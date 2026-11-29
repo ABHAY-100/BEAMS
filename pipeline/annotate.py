@@ -171,12 +171,30 @@ def resolve_video_stream(source: str):
         )
 
 
+def is_already_processed(output_dir: Path, video_id: str) -> bool:
+    """Returns True if video_id was previously completed and its outputs exist."""
+    meta_path = output_dir / "videos.parquet"
+    if not meta_path.exists():
+        return False
+    try:
+        for row in pq.read_table(meta_path).to_pylist():
+            if row.get("video_id") == video_id and row.get("status") == "completed":
+                out_video = output_dir / f"{video_id}.mp4"
+                out_detections = output_dir / "detections" / f"{video_id}.parquet"
+                if out_video.exists() and out_detections.exists():
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def process_video(
     model,
     output_dir: Path,
     source: str,
     target_fps: float = None,
     conf: float = 0.25,
+    reprocess: bool = False,
 ):
     """Processes, detects brands, renders annotations, and saves Parquet for a single video."""
     started_at = datetime.now(timezone.utc)
@@ -195,6 +213,10 @@ def process_video(
     try:
         stream_url, vid_id, title, duration = resolve_video_stream(source)
         safe_id = "".join(c for c in vid_id if c.isalnum() or c in "-_") or safe_id
+
+        if not reprocess and is_already_processed(output_dir, safe_id):
+            print(f"Skipping already processed video: {safe_id} ({title})")
+            return
 
         device = "0" if torch.cuda.is_available() else "cpu"
         cap = cv2.VideoCapture(stream_url)
@@ -365,6 +387,7 @@ def run_pipeline(
     source: str,
     fps: float = None,
     conf: float = 0.25,
+    reprocess: bool = False,
 ):
     base_dir = Path(__file__).resolve().parent.parent
     model_path = base_dir / "models" / "ExposureEngine.pt"
@@ -386,6 +409,7 @@ def run_pipeline(
             item,
             target_fps=fps,
             conf=conf,
+            reprocess=reprocess,
         )
 
 
@@ -407,14 +431,19 @@ def main():
         metavar="0-1",
         help="min detection confidence (default: %(default)s)",
     )
+    parser.add_argument(
+        "--reprocess",
+        action="store_true",
+        help="reprocess videos even if already completed",
+    )
     args = parser.parse_args()
 
     run_pipeline(
         args.source,
         fps=args.fps,
         conf=args.conf,
+        reprocess=args.reprocess,
     )
-
 
 if __name__ == "__main__":
     main()
